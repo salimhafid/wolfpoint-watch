@@ -1,0 +1,168 @@
+name: Apartment watch
+
+# Runs as a self-perpetuating chain: one job loops "check, sleep 10 min" for
+# ~5.5 h (under the 6 h job cap), then dispatches its own successor. GitHub
+# delays *scheduled* runs by hours on a quiet repo, but a running job keeps
+# its clock, so this is the way to get a real 10-minute cadence from Actions.
+# Three staggered crons (watch-kick-*.yml) restart the chain if it ever dies.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "chain (loop + self-dispatch) | once (single check; only runs when no chain is alive) | test (send a test push)"
+        default: "chain"
+
+# One chain at a time. A second dispatch queues rather than cancels, and
+# GitHub collapses extra pending runs to one, so a kicker can never fork it.
+# The stateless test push has its own group so it runs at once and can never
+# displace a pending successor.
+concurrency:
+  group: ${{ github.event.inputs.mode == 'test' && 'apartment-watch-test' || 'apartment-watch' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # state branch
+  actions: write    # dispatch the successor
+
+env:
+  # 330 min of iterations + setup + the final dispatch stays inside the
+  # 355-minute job timeout below.
+  CHAIN_BUDGET_MIN: "330"
+  ITERATION_SLEEP_SEC: "600"
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      # Without the topic there is no way to alert, and no point handing off
+      # to a successor that would fail the same way within seconds.
+      - name: Preflight
+        id: preflight
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          if [ -z "${NTFY_TOPIC:-}" ]; then
+            echo "::error::NTFY_TOPIC secret is not set; refusing to run without a way to alert"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      # Known-unit state lives on its own branch so 10-minute commits never
+      # touch main's history.
+      - uses: actions/checkout@v4
+        with:
+          ref: watch-state
+          path: state-branch
+        continue-on-error: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare state branch
+        run: |
+          # The checkout above may fail because the branch does not exist yet
+          # (first run) or because the fetch failed. Only the first is a
+          # reason to start from empty state: starting empty by mistake would
+          # fold real openings into a quiet "watch started" summary.
+          if [ ! -f state-branch/state.json ]; then
+            rc=0
+            git ls-remote --exit-code --heads origin watch-state >/dev/null || rc=$?
+            if [ "$rc" -ne 2 ]; then
+              echo "::error::watch-state exists or could not be queried (ls-remote rc=$rc) but was not checked out; refusing to start from empty state"
+              exit 1
+            fi
+          fi
+          mkdir -p state-branch
+          cd state-branch
+          if [ ! -d .git ]; then
+            git init -b watch-state
+            git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          fi
+          git config user.name "apartment-watch-bot"
+          git config user.email "actions@users.noreply.github.com"
+
+      - name: Run watcher
+        env:
+          WATCH_STATE: state-branch/state.json
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          MODE: ${{ github.event.inputs.mode || 'chain' }}
+        run: |
+          set -u
+
+          # Commit + push the state file. Ours is the newest truth, so on a
+          # non-fast-forward re-apply it on top of the remote tip and push
+          # again rather than merging. It pushes even when nothing new is
+          # staged, so a commit whose push failed earlier is sent later.
+          commit_state() {
+            ( cd state-branch
+              git add -A
+              git diff --cached --quiet || git commit -q -m "Update watch state"
+              git rev-parse -q --verify HEAD >/dev/null || return 0
+              if git push -q origin HEAD:watch-state; then return 0; fi
+              echo "state push rejected; re-applying on top of remote"
+              git fetch -q origin watch-state || return 1
+              git reset -q --soft FETCH_HEAD
+              git diff --cached --quiet || git commit -q -m "Update watch state"
+              git push -q origin HEAD:watch-state )
+          }
+
+          case "$MODE" in
+            test)
+              python watcher.py --test-push
+              exit $?
+              ;;
+            once)
+              rc=0
+              python watcher.py || rc=$?
+              commit_state || echo "::warning::state commit failed"
+              exit $rc
+              ;;
+          esac
+
+          # chain: check every ITERATION_SLEEP_SEC until the budget runs out.
+          # A failed check must not end the chain; the watcher counts failures
+          # in the state file and sends its own "not working" push.
+          START=$SECONDS
+          BUDGET=$(( CHAIN_BUDGET_MIN * 60 ))
+          n=0
+          while [ $(( SECONDS - START )) -lt "$BUDGET" ]; do
+            n=$(( n + 1 ))
+            echo "::group::check $n ($(date -u +%H:%M:%SZ), $(( (SECONDS - START) / 60 )) min in)"
+            python watcher.py || echo "::warning::check $n failed (exit $?)"
+            commit_state || echo "::warning::state commit failed on check $n"
+            echo "::endgroup::"
+            # Don't sleep into the timeout: stop if the next check wouldn't fit.
+            if [ $(( SECONDS - START + ITERATION_SLEEP_SEC + 120 )) -ge "$BUDGET" ]; then break; fi
+            sleep "$ITERATION_SLEEP_SEC"
+          done
+          echo "chain complete after $n check(s), $(( (SECONDS - START) / 60 )) min"
+          # The successor starts from what is on the remote. If the state never
+          # got there, it would repeat alerts: make that a red run.
+          commit_state || { echo "::error::state could not be saved to watch-state; the next chain may repeat alerts"; exit 1; }
+
+      # Hand off to the successor however this run ended, except when the
+      # preflight failed (nothing to hand off to).
+      - name: Dispatch successor
+        if: always() && steps.preflight.outcome == 'success' && (github.event.inputs.mode == 'chain' || github.event.inputs.mode == '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A run that failed fast would otherwise re-dispatch itself every
+          # few seconds. Wait one interval first; this run still counts as
+          # alive, so the kickers stay quiet meanwhile.
+          if [ "${{ job.status }}" = "failure" ]; then sleep 600; fi
+          # GitHub disables cron workflows after 60 days without repository
+          # activity. Re-enabling resets that and revives a disabled kicker.
+          for w in watch-kick-1.yml watch-kick-2.yml watch-kick-3.yml; do gh workflow enable "$w" || true; done
+          for attempt in 1 2 3; do
+            if gh workflow run watch.yml -f mode=chain; then
+              echo "successor dispatched"; exit 0
+            fi
+            sleep $(( attempt * 20 ))
+          done
+          echo "::error::could not dispatch successor; a kicker cron will restart the chain"
+          exit 1

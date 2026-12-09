@@ -1,0 +1,36 @@
+name: Apartment watch · kick 2
+
+# Restart-only. The watch itself is a self-perpetuating chain (watch.yml);
+# this cron exists purely to bring it back if it dies. Three of these run on
+# staggered odd-minute schedules because GitHub delays scheduled runs on a
+# quiet repo. While a chain is alive this exits in seconds.
+on:
+  schedule:
+    - cron: "11,31,51 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  kick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch a chain only if none is alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Any in-flight or pending chain means nothing to do. If the API
+          # itself fails, do nothing: a spurious dispatch would only queue
+          # behind the live chain.
+          if ! ACTIVE=$(gh run list --workflow watch.yml --limit 20 --json status \
+                --jq '[.[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested")] | length'); then
+            echo "::warning::could not read run list; not dispatching"; exit 0
+          fi
+          if [ "$ACTIVE" != "0" ]; then
+            echo "chain alive ($ACTIVE active run(s)); nothing to do"; exit 0
+          fi
+          echo "no chain running; dispatching"
+          gh workflow run watch.yml -f mode=chain
