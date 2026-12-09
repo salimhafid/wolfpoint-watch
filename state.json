@@ -22,6 +22,7 @@
       "baths": "2 Bath",
       "beds": "2 Bed",
       "floor": 54,
+      "missing": 1,
       "plan": "B2",
       "price": 5715,
       "unit": "5405"
@@ -50,5 +51,5 @@
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-09T21:41:22Z"
+  "last_ok": "2026-12-09T21:51:25Z"
 }
