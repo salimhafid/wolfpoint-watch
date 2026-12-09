@@ -15,18 +15,6 @@
       "price": 3495,
       "unit": "5309"
     },
-    "5405": {
-      "area": 1099,
-      "available_on": "2026-12-13",
-      "available_text": "Available Dec 13th",
-      "baths": "2 Bath",
-      "beds": "2 Bed",
-      "floor": 54,
-      "missing": 2,
-      "plan": "B2",
-      "price": 5715,
-      "unit": "5405"
-    },
     "5408": {
       "area": 697,
       "available_on": "2027-03-08",
@@ -51,5 +39,5 @@
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-09T22:01:27Z"
+  "last_ok": "2026-12-09T22:11:29Z"
 }
