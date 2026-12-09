@@ -1,0 +1,54 @@
+{
+  "broken_alerted": false,
+  "failures": 0,
+  "feed_url": "https://sightmap.com/app/api/v1/60p7q51nw7n/sightmaps/62120",
+  "initialized": true,
+  "known": {
+    "5309": {
+      "area": 710,
+      "available_on": "2026-12-10",
+      "available_text": "Available Dec 10th",
+      "baths": "1 Bath",
+      "beds": "1 Bed",
+      "floor": 53,
+      "plan": "A1",
+      "price": 3495,
+      "unit": "5309"
+    },
+    "5405": {
+      "area": 1099,
+      "available_on": "2026-12-13",
+      "available_text": "Available Dec 13th",
+      "baths": "2 Bath",
+      "beds": "2 Bed",
+      "floor": 54,
+      "plan": "B2",
+      "price": 5715,
+      "unit": "5405"
+    },
+    "5408": {
+      "area": 697,
+      "available_on": "2027-03-08",
+      "available_text": "Available Mar 8th",
+      "baths": "1 Bath",
+      "beds": "Studio",
+      "floor": 54,
+      "plan": "SC5",
+      "price": 3347,
+      "unit": "5408"
+    },
+    "5702": {
+      "area": 1628,
+      "available_on": "2027-01-06",
+      "available_text": "Available Jan 6th",
+      "baths": "2 Bath",
+      "beds": "2 Bed",
+      "floor": 57,
+      "plan": "PH-3",
+      "price": 8995,
+      "unit": "5702"
+    }
+  },
+  "last_error": null,
+  "last_ok": "2026-12-09T21:11:14Z"
+}
