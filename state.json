@@ -7,7 +7,7 @@
     "5309": {
       "area": 710,
       "available_on": "2026-12-10",
-      "available_text": "Available Dec 10th",
+      "available_text": "Available Now",
       "baths": "1 Bath",
       "beds": "1 Bed",
       "floor": 53,
@@ -39,5 +39,5 @@
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-10T00:31:58Z"
+  "last_ok": "2026-12-10T00:42:00Z"
 }
