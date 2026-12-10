@@ -23,6 +23,7 @@ concurrency:
 permissions:
   contents: write   # state branch
   actions: write    # dispatch the successor
+  issues: write     # each alert is an issue, which GitHub emails to the owner
 
 env:
   # 330 min of iterations + setup + the final dispatch stays inside the
@@ -88,6 +89,7 @@ jobs:
         env:
           WATCH_STATE: state-branch/state.json
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GH_TOKEN: ${{ github.token }}
           MODE: ${{ github.event.inputs.mode || 'chain' }}
         run: |
           set -u

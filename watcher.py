@@ -15,7 +15,9 @@ A unit only becomes "known" once its push was accepted, so a failed push is
 retried on the next run. A unit that leaves the feed is forgotten, so it
 alerts again if it is re-listed.
 
-Standard library only. Without NTFY_TOPIC it runs dry and prints the pushes.
+Standard library only. In GitHub Actions (GITHUB_REPOSITORY and GH_TOKEN set)
+every alert is also opened as an issue, which GitHub emails to the owner.
+Without those and without NTFY_TOPIC it runs dry and prints the alerts.
 """
 
 import argparse
@@ -32,6 +34,7 @@ import urllib.request
 EMBED_URL = "https://sightmap.com/embed/y8pxdmnjw19"
 SITE_URL = "https://www.wolfpointeast.com/sightmap/"
 NTFY_SERVER = "https://ntfy.sh"
+GITHUB_API = "https://api.github.com"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -273,6 +276,49 @@ def send_ntfy(topic, msg):
     return ok
 
 
+# ---------------------------------------------------------- github issue
+
+def send_issue(repo, token, msg):
+    """Open an issue for the alert; GitHub then emails the repository owner
+    (the @mention notifies them even if they do not watch the repository).
+    Returns True when the issue was created."""
+    owner = repo.split("/")[0]
+    body = json.dumps({
+        "title": msg["title"],
+        "body": f"{msg['message']}\n\n{SITE_URL}\n\ncc @{owner}",
+    }).encode("utf-8")
+    req = urllib.request.Request(f"{GITHUB_API}/repos/{repo}/issues", data=body, method="POST", headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "wolfpoint-watch",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
+            ok = 200 <= resp.status < 300
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        print(f"issue failed: {type(exc).__name__}: {getattr(exc, 'reason', exc)}")
+        return False
+    print(f"issue {'opened' if ok else 'refused'}: {msg['title']}")
+    return ok
+
+
+def make_sender(topic, repo, token):
+    """With a repository and token (as in GitHub Actions) the issue, and so
+    the email, is the alert that counts: an alert is delivered only when the
+    issue was created, and the ntfy push is an extra. Without them, ntfy
+    alone decides (or the dry run, when there is no topic either)."""
+    if not (repo and token):
+        return lambda msg: send_ntfy(topic, msg)
+
+    def send(msg):
+        ok = send_issue(repo, token, msg)
+        if ok and topic:
+            send_ntfy(topic, msg)
+        return ok
+    return send
+
+
 # ------------------------------------------------------------------ state
 
 def new_state():
@@ -370,9 +416,8 @@ def load_config(path):
     return config
 
 
-def run(state_path, config_path, topic, feed_file=None):
+def run(state_path, config_path, send, feed_file=None):
     state = load_state(state_path)
-    send = lambda msg: send_ntfy(topic, msg)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # apply_success clears the failure count before it sends anything, so a
     # crash inside it must count from the values this check started with.
@@ -409,13 +454,15 @@ def main(argv=None):
     ap.add_argument("--feed-file", help="read the feed from a saved JSON file instead of the network")
     ap.add_argument("--test-push", action="store_true", help="send one test push and exit")
     args = ap.parse_args(argv)
-    topic = os.environ.get("NTFY_TOPIC", "").strip()
+    send = make_sender(os.environ.get("NTFY_TOPIC", "").strip(),
+                       os.environ.get("GITHUB_REPOSITORY", "").strip(),
+                       os.environ.get("GH_TOKEN", "").strip())
     if args.test_push:
-        ok = send_ntfy(topic, {"title": "Wolf Point East watch: test",
-                               "message": "Pushes from the apartment watch reach this phone.",
-                               "priority": 3, "tags": ["test_tube"], "click": SITE_URL})
+        ok = send({"title": "Wolf Point East watch: test",
+                   "message": "Alerts from the apartment watch reach you.",
+                   "priority": 3, "tags": ["test_tube"], "click": SITE_URL})
         return 0 if ok else 1
-    return run(args.state, args.config, topic, args.feed_file)
+    return run(args.state, args.config, send, args.feed_file)
 
 
 if __name__ == "__main__":

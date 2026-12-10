@@ -186,7 +186,7 @@ class RunTests(unittest.TestCase):
         if mutate:
             mutate(f)
         self.write(self.feed, f)
-        rc = watcher.run(self.state, self.config, "", self.feed)
+        rc = watcher.run(self.state, self.config, watcher.make_sender("", "", ""), self.feed)
         with open(self.state) as fh:
             return rc, self.json.load(fh)
 
@@ -229,6 +229,49 @@ class RunTests(unittest.TestCase):
                 '"href":"https://sightmap.com/app/api/v1/b/sightmaps/2"')
         with self.assertRaises(watcher.SeveralMapsError):
             watcher.discover_feed_url(html)
+
+
+class SenderTests(unittest.TestCase):
+    def sender(self, issue_ok, topic="topic-x"):
+        from unittest import mock
+        calls = []
+        p1 = mock.patch.object(watcher, "send_issue",
+                               lambda repo, token, msg: calls.append("issue") or issue_ok)
+        p2 = mock.patch.object(watcher, "send_ntfy",
+                               lambda topic, msg: calls.append("ntfy") or True)
+        p1.start(); p2.start()
+        self.addCleanup(p1.stop); self.addCleanup(p2.stop)
+        return watcher.make_sender(topic, "me/repo", "tok"), calls
+
+    def test_issue_decides_and_push_follows(self):
+        send, calls = self.sender(True)
+        self.assertTrue(send({"title": "t", "message": "m"}))
+        self.assertEqual(calls, ["issue", "ntfy"])
+
+    def test_failed_issue_means_not_delivered_and_no_push(self):
+        send, calls = self.sender(False)
+        self.assertFalse(send({"title": "t", "message": "m"}))
+        self.assertEqual(calls, ["issue"])
+
+    def test_issue_body_mentions_the_owner(self):
+        import json
+        from unittest import mock
+        seen = {}
+
+        class Resp:
+            status = 201
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake(req, timeout=None):
+            seen["url"], seen["body"] = req.full_url, json.loads(req.data)
+            return Resp()
+
+        with mock.patch.object(watcher.urllib.request, "urlopen", fake):
+            self.assertTrue(watcher.send_issue("me/repo", "tok", {"title": "T", "message": "M"}))
+        self.assertEqual(seen["url"], "https://api.github.com/repos/me/repo/issues")
+        self.assertEqual(seen["body"]["title"], "T")
+        self.assertIn("@me", seen["body"]["body"])
 
 
 if __name__ == "__main__":
