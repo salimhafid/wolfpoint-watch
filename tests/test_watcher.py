@@ -231,5 +231,32 @@ class RunTests(unittest.TestCase):
             watcher.discover_feed_url(html)
 
 
+class SendTests(unittest.TestCase):
+    def publish(self, email):
+        import json
+        from unittest import mock
+        seen = {}
+
+        class Resp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake(req, timeout=None):
+            seen["body"] = json.loads(req.data)
+            return Resp()
+
+        with mock.patch.object(watcher.urllib.request, "urlopen", fake):
+            ok = watcher.send_ntfy("topic-x", {"title": "t", "message": "m"}, email)
+        self.assertTrue(ok)
+        return seen["body"]
+
+    def test_email_is_added_when_set(self):
+        self.assertEqual(self.publish("me@example.com")["email"], "me@example.com")
+
+    def test_no_email_field_when_unset(self):
+        self.assertNotIn("email", self.publish(""))
+
+
 if __name__ == "__main__":
     unittest.main()

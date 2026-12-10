@@ -88,6 +88,8 @@ jobs:
         env:
           WATCH_STATE: state-branch/state.json
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          # Optional: ntfy forwards every alert to this address as well.
+          NTFY_EMAIL: ${{ secrets.NTFY_EMAIL }}
           MODE: ${{ github.event.inputs.mode || 'chain' }}
         run: |
           set -u
