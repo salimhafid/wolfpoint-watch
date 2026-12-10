@@ -16,7 +16,6 @@ retried on the next run. A unit that leaves the feed is forgotten, so it
 alerts again if it is re-listed.
 
 Standard library only. Without NTFY_TOPIC it runs dry and prints the pushes.
-With NTFY_EMAIL set, ntfy also forwards every alert to that address.
 """
 
 import argparse
@@ -253,18 +252,12 @@ def recovered_message(count):
 
 # ------------------------------------------------------------------- ntfy
 
-def send_ntfy(topic, msg, email=""):
-    """Publish one alert. Returns True when ntfy accepted it. With `email`
-    set, ntfy also forwards the alert to that address; if ntfy refuses the
-    email (for example its daily limit), the whole publish fails and the
-    alert is retried on the next check."""
+def send_ntfy(topic, msg):
+    """Publish one push. Returns True when ntfy accepted it."""
     if not topic:
         print(f"[dry run] {msg['title']} | {msg['message']}")
         return True
-    payload = dict(msg, topic=topic)
-    if email:
-        payload["email"] = email
-    body = json.dumps(payload).encode("utf-8")
+    body = json.dumps(dict(msg, topic=topic)).encode("utf-8")
     req = urllib.request.Request(NTFY_SERVER, data=body, method="POST", headers={
         "Content-Type": "application/json",
         "User-Agent": "wolfpoint-watch",
@@ -273,7 +266,7 @@ def send_ntfy(topic, msg, email=""):
         with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
             ok = 200 <= resp.status < 300
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
-        # Never print the request: its body holds the topic and the address.
+        # Never print the request: its body holds the topic.
         print(f"push failed: {type(exc).__name__}: {getattr(exc, 'reason', exc)}")
         return False
     print(f"push {'sent' if ok else 'refused'}: {msg['title']}")
@@ -377,9 +370,9 @@ def load_config(path):
     return config
 
 
-def run(state_path, config_path, topic, feed_file=None, email=""):
+def run(state_path, config_path, topic, feed_file=None):
     state = load_state(state_path)
-    send = lambda msg: send_ntfy(topic, msg, email)
+    send = lambda msg: send_ntfy(topic, msg)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # apply_success clears the failure count before it sends anything, so a
     # crash inside it must count from the values this check started with.
@@ -417,13 +410,12 @@ def main(argv=None):
     ap.add_argument("--test-push", action="store_true", help="send one test push and exit")
     args = ap.parse_args(argv)
     topic = os.environ.get("NTFY_TOPIC", "").strip()
-    email = os.environ.get("NTFY_EMAIL", "").strip()
     if args.test_push:
         ok = send_ntfy(topic, {"title": "Wolf Point East watch: test",
-                               "message": "Alerts from the apartment watch reach you.",
-                               "priority": 3, "tags": ["test_tube"], "click": SITE_URL}, email)
+                               "message": "Pushes from the apartment watch reach this phone.",
+                               "priority": 3, "tags": ["test_tube"], "click": SITE_URL})
         return 0 if ok else 1
-    return run(args.state, args.config, topic, args.feed_file, email)
+    return run(args.state, args.config, topic, args.feed_file)
 
 
 if __name__ == "__main__":

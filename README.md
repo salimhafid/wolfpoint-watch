@@ -14,8 +14,6 @@ Sends a phone push (via [ntfy](https://ntfy.sh)) when an apartment matching
   self-dispatching chain; `watch-kick-*.yml` restart it if it dies. State is
   kept in `state.json` on the `watch-state` branch.
 - The ntfy topic is the repository secret `NTFY_TOPIC`.
-- With the repository secret `NTFY_EMAIL` set, ntfy also forwards every
-  alert to that address as an email.
 
 Run locally without sending anything:
 
