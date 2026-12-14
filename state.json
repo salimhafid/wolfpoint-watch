@@ -12,7 +12,7 @@
       "beds": "1 Bed",
       "floor": 53,
       "plan": "A1",
-      "price": 3495,
+      "price": 3549,
       "unit": "5309"
     },
     "5408": {
@@ -34,10 +34,10 @@
       "beds": "2 Bed",
       "floor": 57,
       "plan": "PH-3",
-      "price": 8995,
+      "price": 9065,
       "unit": "5702"
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-14T20:39:53Z"
+  "last_ok": "2026-12-14T20:49:59Z"
 }
