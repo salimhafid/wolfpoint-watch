@@ -1,6 +1,6 @@
 {
   "broken_alerted": false,
-  "failures": 1,
+  "failures": 0,
   "feed_url": "https://sightmap.com/app/api/v1/60p7q51nw7n/sightmaps/62120",
   "initialized": true,
   "known": {
@@ -38,6 +38,6 @@
       "unit": "5702"
     }
   },
-  "last_error": "GET https://sightmap.com/app/api/v1/60p7q51nw7n/sightmaps/62120 failed: The read operation timed out",
-  "last_ok": "2026-12-14T18:56:47Z"
+  "last_error": null,
+  "last_ok": "2026-12-14T19:18:21Z"
 }
