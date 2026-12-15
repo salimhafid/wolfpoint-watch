@@ -6,7 +6,7 @@
   "known": {
     "5309": {
       "area": 710,
-      "available_on": "2026-12-14",
+      "available_on": "2026-12-15",
       "available_text": "Available Now",
       "baths": "1 Bath",
       "beds": "1 Bed",
@@ -39,5 +39,5 @@
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-15T01:12:03Z"
+  "last_ok": "2026-12-15T01:22:11Z"
 }
