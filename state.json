@@ -11,6 +11,7 @@
       "baths": "1 Bath",
       "beds": "1 Bed",
       "floor": 53,
+      "missing": 1,
       "plan": "A1",
       "price": 3549,
       "unit": "5309"
@@ -39,5 +40,5 @@
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-19T12:40:23Z"
+  "last_ok": "2026-12-19T12:50:25Z"
 }
