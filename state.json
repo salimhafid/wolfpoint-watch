@@ -4,18 +4,6 @@
   "feed_url": "https://sightmap.com/app/api/v1/60p7q51nw7n/sightmaps/62120",
   "initialized": true,
   "known": {
-    "5309": {
-      "area": 710,
-      "available_on": "2026-12-19",
-      "available_text": "Available Now",
-      "baths": "1 Bath",
-      "beds": "1 Bed",
-      "floor": 53,
-      "missing": 2,
-      "plan": "A1",
-      "price": 3549,
-      "unit": "5309"
-    },
     "5408": {
       "area": 697,
       "available_on": "2027-03-08",
@@ -40,5 +28,5 @@
     }
   },
   "last_error": null,
-  "last_ok": "2026-12-19T13:00:27Z"
+  "last_ok": "2026-12-19T13:10:30Z"
 }
