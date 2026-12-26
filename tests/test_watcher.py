@@ -109,22 +109,61 @@ class FlowTests(unittest.TestCase):
         for _ in range(watcher.FORGET_AFTER_MISSES):
             check(state, ["1208"], send)
         self.assertEqual(state["known"], {})
+        self.assertIn("no longer listed", send.sent[1]["message"])
         check(state, ["5702", "1208"], send)
-        self.assertEqual(len(send.sent), 2)
-        self.assertIn("5702", send.sent[1]["title"])
+        self.assertEqual(len(send.sent), 3)
+        self.assertIn("5702 is available", send.sent[2]["title"])
 
     def test_brief_absence_does_not_alert_twice(self):
         state, send = watcher.new_state(), Recorder()
         check(state, ["5702", "1208"], send)
-        check(state, ["1208"], send)
         check(state, ["1208"], send)
         check(state, ["5702", "1208"], send)
         self.assertEqual(len(send.sent), 1)
         self.assertNotIn("missing", state["known"]["5702"])
         # the miss count restarts after the unit came back
         check(state, ["1208"], send)
-        check(state, ["1208"], send)
         self.assertIn("5702", state["known"])
+
+    def change(self, state, send, numbers=("5702",), **fields):
+        f = feed(*numbers)
+        f["data"]["units"][0].update(fields)
+        watcher.apply_success(state, watcher.parse_units(f), CONFIG, send, "now")
+
+    def test_price_and_date_changes_alert_once_in_one_message(self):
+        state, send = watcher.new_state(), Recorder()
+        check(state, ["5702"], send)
+        for _ in range(2):
+            self.change(state, send, price=3400, display_available_on="Available Now")
+        self.assertEqual(len(send.sent), 2)
+        self.assertEqual(send.sent[1]["message"],
+                         "Unit 5702: price $3,500/mo → $3,400/mo; Available Jan 6th → Available Now")
+
+    def test_rolling_raw_date_is_not_an_update(self):
+        state, send = watcher.new_state(), Recorder()
+        check(state, ["5702"], send)
+        self.change(state, send, available_on="2027-01-07")
+        self.assertEqual(len(send.sent), 1)
+
+    def test_undelivered_changes_are_retried(self):
+        state = watcher.new_state()
+        check(state, ["5702", "5405", "1208"], Recorder())
+        check(state, ["5702", "1208"], Recorder())
+        bad, good = Recorder(ok=False), Recorder()
+        self.change(state, bad, ("5702", "1208"), price=3400)
+        self.assertEqual(state["known"]["5702"]["price"], 3500)
+        self.assertIn("5405", state["known"])
+        self.change(state, good, ("5702", "1208"), price=3400)
+        self.assertEqual([m["title"] for m in good.sent], ["Wolf Point East: 2 units updated"])
+        self.assertEqual(state["known"]["5702"]["price"], 3400)
+        self.assertNotIn("5405", state["known"])
+
+    def test_unit_dropped_by_config_is_not_reported_as_gone(self):
+        state, send = watcher.new_state(), Recorder()
+        check(state, ["5702", "5309"], send)
+        check(state, ["5702", "5309"], send, dict(CONFIG, min_floor=55))
+        self.assertEqual(len(send.sent), 1)
+        self.assertEqual(list(state["known"]), ["5702"])
 
     def test_failed_push_is_retried(self):
         state = watcher.new_state()
@@ -158,9 +197,8 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(state["failures"], 0)
         self.assertFalse(state["broken_alerted"])
 
-    def test_two_failures_stay_quiet(self):
+    def test_one_failure_stays_quiet(self):
         state, send = watcher.new_state(), Recorder()
-        watcher.apply_failure(state, "x", send)
         watcher.apply_failure(state, "x", send)
         self.assertEqual(send.sent, [])
 
@@ -189,6 +227,14 @@ class RunTests(unittest.TestCase):
         rc = watcher.run(self.state, self.config, watcher.make_sender("", "", ""), self.feed)
         with open(self.state) as fh:
             return rc, self.json.load(fh)
+
+    def test_state_file_is_only_written_on_change(self):
+        self.go("5702")
+        os.utime(self.state, (0, 0))
+        self.go("5702")
+        self.assertEqual(os.stat(self.state).st_mtime, 0)
+        self.go("5702", "5901")
+        self.assertGreater(os.stat(self.state).st_mtime, 0)
 
     def test_odd_label_still_alerts(self):
         self.go("5702")
@@ -232,16 +278,50 @@ class RunTests(unittest.TestCase):
 
 
 class SenderTests(unittest.TestCase):
-    def sender(self, issue_ok, topic="topic-x"):
+    SMTP = {"user": "me@example.com", "password": "pw", "host": "mail.example.com",
+            "to": "you@example.com"}
+
+    def sender(self, issue_ok, topic="topic-x", email_ok=None):
         from unittest import mock
         calls = []
         p1 = mock.patch.object(watcher, "send_issue",
                                lambda repo, token, msg: calls.append("issue") or issue_ok)
         p2 = mock.patch.object(watcher, "send_ntfy",
                                lambda topic, msg: calls.append("ntfy") or True)
-        p1.start(); p2.start()
-        self.addCleanup(p1.stop); self.addCleanup(p2.stop)
-        return watcher.make_sender(topic, "me/repo", "tok"), calls
+        p3 = mock.patch.object(watcher, "send_email",
+                               lambda smtp, msg: calls.append("email") or email_ok)
+        for p in (p1, p2, p3):
+            p.start()
+            self.addCleanup(p.stop)
+        smtp = None if email_ok is None else self.SMTP
+        return watcher.make_sender(topic, "me/repo", "tok", smtp), calls
+
+    def test_email_replaces_the_issue(self):
+        send, calls = self.sender(True, email_ok=True)
+        self.assertTrue(send({"title": "t", "message": "m"}))
+        self.assertEqual(calls, ["email", "ntfy"])
+
+    def test_failed_email_falls_back_to_an_issue(self):
+        send, calls = self.sender(True, email_ok=False)
+        self.assertTrue(send({"title": "t", "message": "m"}))
+        self.assertEqual(calls, ["email", "issue", "ntfy"])
+
+    def test_email_settings(self):
+        self.assertIsNone(watcher.smtp_settings({"SMTP_USER": "a@b.c", "SMTP_PASSWORD": ""}))
+        got = watcher.smtp_settings({"SMTP_USER": "a@b.c", "SMTP_PASSWORD": "x", "EMAIL_TO": ""})
+        self.assertEqual((got["to"], got["host"]), ("a@b.c", "smtp.gmail.com"))
+
+    def test_email_contents_and_failure(self):
+        from unittest import mock
+        with mock.patch.object(watcher.smtplib, "SMTP_SSL") as smtp:
+            server = smtp.return_value.__enter__.return_value
+            smtp.return_value.__exit__.return_value = False
+            self.assertTrue(watcher.send_email(self.SMTP, {"title": "T", "message": "$1 → $2"}))
+            mail = server.send_message.call_args[0][0]
+            self.assertEqual((mail["Subject"], mail["To"]), ("T", "you@example.com"))
+            self.assertIn("$1 → $2", mail.get_content())
+            server.login.side_effect = watcher.smtplib.SMTPAuthenticationError(535, b"no")
+            self.assertFalse(watcher.send_email(self.SMTP, {"title": "T", "message": "M"}))
 
     def test_issue_decides_and_push_follows(self):
         send, calls = self.sender(True)

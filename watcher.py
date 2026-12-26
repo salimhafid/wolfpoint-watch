@@ -7,26 +7,33 @@ JSON feed lists only the units that are available right now. Each run:
   1. finds the feed URL from the embed page (falls back to the last one that
      worked), fetches it and checks its shape;
   2. keeps the units that match config.json (floor range and/or unit numbers);
-  3. sends an ntfy push for every matching unit not already known;
+  3. alerts for every matching unit not already known, and once per check for
+     price changes, move-in date changes and units that left the map;
   4. after FAILURE_ALERT_AFTER failed checks in a row, sends one "monitor
-     broken" push, and one "recovered" push when checks succeed again.
+     broken" alert, and one "recovered" alert when checks succeed again.
 
-A unit only becomes "known" once its push was accepted, so a failed push is
+A change is only recorded once its alert was delivered, so a failed alert is
 retried on the next run. A unit that leaves the feed is forgotten, so it
-alerts again if it is re-listed.
+alerts again if it is re-listed. The state file is rewritten only when
+something in it changed.
 
-Standard library only. In GitHub Actions (GITHUB_REPOSITORY and GH_TOKEN set)
-every alert is also opened as an issue, which GitHub emails to the owner.
-Without those and without NTFY_TOPIC it runs dry and prints the alerts.
+Standard library only. Alerts are emailed when SMTP_USER and SMTP_PASSWORD are
+set. In GitHub Actions (GITHUB_REPOSITORY and GH_TOKEN set) an alert that could
+not be emailed is opened as an issue instead. NTFY_TOPIC adds a phone push.
+With none of these it runs dry and prints the alerts.
 """
 
 import argparse
+import copy
 import datetime
+import email.message
 import gzip
 import http.client
 import json
 import os
 import re
+import smtplib
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -40,10 +47,11 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
 FEED_HREF_RE = re.compile(r'"href"\s*:\s*"(https:[^"]*?/app/api/v1/[^"]+?/sightmaps/\d+)"')
-FAILURE_ALERT_AFTER = 3
+# Checks can be hours apart, so both of these are kept low.
+FAILURE_ALERT_AFTER = 2
 # A known unit is forgotten only after this many good checks without it, so
-# a feed that briefly drops a unit does not cause a second "available" push.
-FORGET_AFTER_MISSES = 3
+# a feed that briefly drops a unit does not cause a second "available" alert.
+FORGET_AFTER_MISSES = 2
 TIMEOUT_SEC = 30
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -202,6 +210,38 @@ def opening_message(unit):
     }
 
 
+def price_text(price):
+    return f"${price:,.0f}/mo" if isinstance(price, (int, float)) else "not shown"
+
+
+def changes(old, new):
+    """What changed between two sightings of a unit, as readable lines.
+
+    Dates are compared by their label: the raw available_on of a unit that is
+    "Available Now" moves forward every day and means nothing."""
+    out = []
+    if old.get("price") != new["price"]:
+        out.append(f"price {price_text(old.get('price'))} → {price_text(new['price'])}")
+    if (old.get("available_text") or "") != new["available_text"]:
+        out.append(f"{old.get('available_text') or 'no date'} → {new['available_text'] or 'no date'}")
+    return out
+
+
+def updates_message(updates):
+    """One alert for all changes to known units: [(unit_number, text), ...]"""
+    if len(updates) == 1:
+        title = f"Wolf Point East: unit {updates[0][0]} update"
+    else:
+        title = f"Wolf Point East: {len(updates)} units updated"
+    return {
+        "title": title,
+        "message": "\n".join(f"Unit {number}: {text}" for number, text in updates),
+        "priority": 3,
+        "tags": ["memo"],
+        "click": SITE_URL,
+    }
+
+
 def baseline_message(units, config):
     scope = scope_text(config)
     if units:
@@ -211,7 +251,7 @@ def baseline_message(units, config):
         body = "Nothing matching is available right now."
     return {
         "title": f"Wolf Point East watch started ({scope})",
-        "message": body + "\nYou will get a push for each new opening.",
+        "message": body + "\nYou will get an alert for each new opening and each change.",
         "priority": 3,
         "tags": ["eyes"],
         "click": SITE_URL,
@@ -276,6 +316,41 @@ def send_ntfy(topic, msg):
     return ok
 
 
+# ----------------------------------------------------------------- email
+
+def send_email(smtp, msg):
+    """Email the alert. `smtp` is what smtp_settings returned.
+    Returns True when the mail server accepted it."""
+    mail = email.message.EmailMessage()
+    mail["Subject"] = msg["title"]
+    mail["From"] = smtp["user"]
+    mail["To"] = smtp["to"]
+    mail.set_content(f"{msg['message']}\n\n{SITE_URL}\n")
+    try:
+        with smtplib.SMTP_SSL(smtp["host"], 465, timeout=TIMEOUT_SEC,
+                              context=ssl.create_default_context()) as server:
+            server.login(smtp["user"], smtp["password"])
+            server.send_message(mail)
+    except (smtplib.SMTPException, OSError) as exc:
+        # Type and code only: the full text can hold the address, and the
+        # logs of a public repository are public.
+        print(f"email failed: {type(exc).__name__} {getattr(exc, 'smtp_code', '')}".rstrip())
+        return False
+    print(f"email sent: {msg['title']}")
+    return True
+
+
+def smtp_settings(env):
+    """Mail settings from the environment, or None when email is not set up."""
+    get = lambda key: (env.get(key) or "").strip()
+    user, password = get("SMTP_USER"), get("SMTP_PASSWORD")
+    if not (user and password):
+        return None
+    return {"user": user, "password": password,
+            "host": get("SMTP_HOST") or "smtp.gmail.com",
+            "to": get("EMAIL_TO") or user}
+
+
 # ---------------------------------------------------------- github issue
 
 def send_issue(repo, token, msg):
@@ -303,16 +378,18 @@ def send_issue(repo, token, msg):
     return ok
 
 
-def make_sender(topic, repo, token):
-    """With a repository and token (as in GitHub Actions) the issue, and so
-    the email, is the alert that counts: an alert is delivered only when the
-    issue was created, and the ntfy push is an extra. Without them, ntfy
-    alone decides (or the dry run, when there is no topic either)."""
-    if not (repo and token):
+def make_sender(topic, repo, token, smtp=None):
+    """An alert counts as delivered when it was emailed or, if email is not
+    set up or fails, when its issue was opened. The ntfy push is an extra then.
+    With neither email nor a repository, ntfy alone decides (or the dry run,
+    when there is no topic either)."""
+    if not smtp and not (repo and token):
         return lambda msg: send_ntfy(topic, msg)
 
     def send(msg):
-        ok = send_issue(repo, token, msg)
+        ok = bool(smtp) and send_email(smtp, msg)
+        if not ok and repo and token:
+            ok = send_issue(repo, token, msg)
         if ok and topic:
             send_ntfy(topic, msg)
         return ok
@@ -355,7 +432,7 @@ def save_state(path, state):
 # -------------------------------------------------------------- one check
 
 def apply_success(state, units, config, send, now):
-    """Update state for a good feed; `send(msg) -> bool` delivers pushes."""
+    """Update state for a good feed; `send(msg) -> bool` delivers alerts."""
     matching = {n: u for n, u in units.items() if matches(u, config)}
     ordered = sorted(matching.values(), key=lambda u: (u["floor"], u["unit"]))
 
@@ -368,27 +445,45 @@ def apply_success(state, units, config, send, now):
 
     known = state["known"]
     if not state["initialized"]:
-        # First good check: one summary instead of a push per unit.
+        # First good check: one summary instead of an alert per unit.
         if send(baseline_message(ordered, config)):
             state["initialized"] = True
             state["known"] = matching
         return
 
-    # Forget units that left the feed so a re-listing alerts again, but only
-    # after FORGET_AFTER_MISSES good checks in a row without them. A unit that
-    # is present gets a fresh entry below, which clears its miss count.
-    for number in [n for n in known if n not in matching]:
-        entry = known[number] if isinstance(known[number], dict) else {}
-        misses = int(entry.get("missing") or 0) + 1
-        if misses >= FORGET_AFTER_MISSES:
+    for unit in ordered:
+        if unit["unit"] not in known and send(opening_message(unit)):
+            known[unit["unit"]] = unit
+
+    # Changes to known units go out as one alert. They are applied only if it
+    # was delivered; otherwise the old entries stay and the next check retries.
+    updates, applied = [], {}
+    for number in sorted(known):
+        old = known[number] if isinstance(known[number], dict) else {}
+        if number in matching:
+            applied[number] = matching[number]      # also clears a miss count
+            changed = changes(old, matching[number]) if old else []
+            if changed:
+                updates.append((number, "; ".join(changed)))
+        elif number in units:
+            applied[number] = None                  # config.json no longer wants it
+        else:
+            # Forget a unit that left the feed so a re-listing alerts again,
+            # but only after FORGET_AFTER_MISSES good checks without it.
+            misses = int(old.get("missing") or 0) + 1
+            if misses >= FORGET_AFTER_MISSES:
+                applied[number] = None
+                updates.append((number, "no longer listed"))
+            else:
+                known[number] = dict(old, missing=misses)
+    if updates and not send(updates_message(updates)):
+        for number, _ in updates:
+            del applied[number]
+    for number, unit in applied.items():
+        if unit is None:
             del known[number]
         else:
-            known[number] = dict(entry, missing=misses)
-    for unit in ordered:
-        if unit["unit"] in known:
-            known[unit["unit"]] = unit          # refresh price/date, no push
-        elif send(opening_message(unit)):
-            known[unit["unit"]] = unit
+            known[number] = unit
 
 
 def apply_failure(state, error, send):
@@ -418,6 +513,7 @@ def load_config(path):
 
 def run(state_path, config_path, send, feed_file=None):
     state = load_state(state_path)
+    before = copy.deepcopy(state)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # apply_success clears the failure count before it sends anything, so a
     # crash inside it must count from the values this check started with.
@@ -439,7 +535,10 @@ def run(state_path, config_path, send, feed_file=None):
         apply_failure(state, error, send)
         save_state(state_path, state)
         return 1
-    save_state(state_path, state)
+    # last_ok alone is not worth a write (in Actions, a commit): it then says
+    # when a check last changed something. The run list shows the last check.
+    if dict(state, last_ok=None) != dict(before, last_ok=None):
+        save_state(state_path, state)
     listed = sorted((n for n, u in state["known"].items() if not u.get("missing")),
                     key=lambda n: (len(n), n))
     print(f"ok: {len(units)} units listed, watching {scope_text(config)}, "
@@ -452,11 +551,12 @@ def main(argv=None):
     ap.add_argument("--state", default=os.environ.get("WATCH_STATE", os.path.join(HERE, "state.json")))
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
     ap.add_argument("--feed-file", help="read the feed from a saved JSON file instead of the network")
-    ap.add_argument("--test-push", action="store_true", help="send one test push and exit")
+    ap.add_argument("--test-push", action="store_true", help="send one test alert and exit")
     args = ap.parse_args(argv)
     send = make_sender(os.environ.get("NTFY_TOPIC", "").strip(),
                        os.environ.get("GITHUB_REPOSITORY", "").strip(),
-                       os.environ.get("GH_TOKEN", "").strip())
+                       os.environ.get("GH_TOKEN", "").strip(),
+                       smtp_settings(os.environ))
     if args.test_push:
         ok = send({"title": "Wolf Point East watch: test",
                    "message": "Alerts from the apartment watch reach you.",
